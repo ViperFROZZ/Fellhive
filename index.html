@@ -34,6 +34,17 @@ body.ro .tok.mv{cursor:grab}
 .pnwrap .lbl span:first-child{color:var(--soul)}
 textarea.pnote{border-color:#2f4a5c;background:#0c141b}
 textarea.pnote:focus{border-color:var(--soul)}
+.ping{pointer-events:none}
+.ping .w{opacity:0;animation:pingwave 1.3s ease-out forwards}
+.ping .w2{animation-delay:.45s}
+.ping .w3{animation-delay:.9s}
+@keyframes pingwave{from{transform:scale(1);opacity:.95}to{transform:scale(8);opacity:0}}
+.ping .dot{animation:pingdot 2.4s linear forwards}
+@keyframes pingdot{0%,70%{opacity:1}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){
+  .ping .w{animation:none;opacity:0}
+  .ping .dot{animation:pingdot 2.4s steps(2) forwards}
+}
 .role{font-family:var(--sc);font-size:12px;letter-spacing:.1em;padding:2px 9px;border-radius:999px;border:1px solid var(--line2);color:var(--mute)}
 .role.live{color:var(--infect);border-color:#f08a3c66}
 .role.live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--infect);margin-right:6px;vertical-align:1px;animation:pulse 2s infinite}
@@ -198,6 +209,7 @@ dialog::backdrop{background:#000b}
       <g id="zones"></g>
       <g id="passages"></g>
       <g id="tokens"></g>
+      <g id="pings"></g>
     </svg>
     <div id="banner" class="banner" hidden></div>
     <div class="mapctl">
@@ -205,7 +217,7 @@ dialog::backdrop{background:#000b}
       <button id="zout" aria-label="Dézoomer">−</button>
       <button id="zfit" aria-label="Recentrer">⤢</button>
     </div>
-    <div class="hint">Clic : ouvrir une zone · clic sur un ⊥ : l'ouvrir/le refermer · glisser le fond : déplacer · molette : zoom · glisser un jeton : le déplacer</div>
+    <div class="hint">Clic : ouvrir une zone · clic long : signaler un point · clic sur un ⊥ : l'ouvrir/le refermer · glisser le fond : déplacer · molette : zoom · glisser un jeton : le déplacer</div>
   </div>
   <aside>
     <div class="tabs" role="tablist">
@@ -484,6 +496,7 @@ svg.addEventListener("pointerdown",e=>{
     tok.classList.add("drag");
   } else {
     drag={type:"pan",sx:e.clientX,sy:e.clientY,vb:{...VB},moved:false,zone:e.target.closest(".zone")?.dataset.zone,pass:e.target.closest(".pass")?.dataset.pass};
+    drag.pingTimer=setTimeout(()=>{ if(drag&&!drag.moved){ drag.pinged=true; sendPing(p.x,p.y); } },500);
   }
   svg.setPointerCapture(e.pointerId);
 });
@@ -497,7 +510,7 @@ svg.addEventListener("pointermove",e=>{
     drag.el.setAttribute("transform",`translate(${x},${y})`);
   } else {
     const dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
-    if(Math.hypot(dx,dy)>4) drag.moved=true;
+    if(Math.hypot(dx,dy)>4){ drag.moved=true; clearTimeout(drag.pingTimer); }
     if(drag.moved){
       const s=drag.vb.w/svg.getBoundingClientRect().width;
       VB={...drag.vb,x:drag.vb.x-dx*s,y:drag.vb.y-dy*s}; setVB();
@@ -507,6 +520,8 @@ svg.addEventListener("pointermove",e=>{
 svg.addEventListener("pointerup",()=>{
   if(!drag) return;
   const d=drag; drag=null;
+  clearTimeout(d.pingTimer);
+  if(d.pinged) return;
   if(d.type==="tok"){
     d.el.classList.remove("drag");
     S.selTok=d.id;
@@ -809,8 +824,8 @@ function applyRole(){
   $("#roleTag").textContent=ro?"Vue joueurs · en direct":"MJ";
   $("#roleTag").classList.toggle("live",ro);
   document.querySelector(".hint").textContent=ro
-    ? "Glisse ton jeton pour le déplacer · clic : ouvrir une zone connue · molette : zoom"
-    : "Clic : ouvrir une zone · clic sur un ⊥ : l'ouvrir/le refermer · glisser le fond : déplacer · molette : zoom · glisser un jeton : le déplacer";
+    ? "Glisse ton jeton pour le déplacer · clic : ouvrir une zone connue · clic long : signaler un point · molette : zoom"
+    : "Clic : ouvrir une zone · clic long : signaler un point · clic sur un ⊥ : l'ouvrir/le refermer · glisser le fond : déplacer · molette : zoom · glisser un jeton : le déplacer";
   if(ro){ S.player=true; if(S.tab==="tokens") S.tab="zone"; syncTabs(); }
 }
 
@@ -896,6 +911,58 @@ function subNotes(onErr){
     });
   },onErr);
 }
+// ---------- Pings (signaler un point de la carte) ----------
+const PING_COLORS=["#f08a3c","#bfe0f2","#7cc48a","#e0604f","#c9a0e8","#d9b54a"];
+let myColor=0;
+try{
+  const v=localStorage.getItem("fellive_ping_color");
+  if(v!==null && !isNaN(+v)) myColor=+v;
+  else { myColor=Math.floor(Math.random()*PING_COLORS.length); localStorage.setItem("fellive_ping_color",String(myColor)); }
+}catch(e){ myColor=Math.floor(Math.random()*PING_COLORS.length); }
+const myPings=new Set();
+let lastPingAt=0, lastSlot=-1;
+function showPing(x,y,c){
+  const col=PING_COLORS[c]||PING_COLORS[0];
+  const g=document.createElementNS(SVGNS,"g");
+  g.setAttribute("class","ping");
+  g.setAttribute("transform",`translate(${x},${y})`);
+  g.innerHTML=["w","w w2","w w3"].map(cls=>
+    `<g class="${cls}"><circle r="10" fill="none" stroke="${col}" stroke-width="4" vector-effect="non-scaling-stroke"/></g>`
+  ).join("")+`<circle class="dot" r="7" fill="${col}"/>`;
+  const layer=$("#pings"); if(!layer) return;
+  layer.appendChild(g);
+  setTimeout(()=>g.remove(),2600);
+}
+function sendPing(x,y){
+  const now=Date.now();
+  if(now-lastPingAt<600) return;
+  lastPingAt=now;
+  showPing(x,y,myColor);
+  if(!db) return;
+  let slot=Math.floor(Math.random()*8);
+  if(slot===lastSlot) slot=(slot+1)%8;
+  lastSlot=slot;
+  myPings.add(now);
+  db.doc("pings/s"+slot).set({x:Math.round(x),y:Math.round(y),at:now,c:myColor})
+    .catch(e=>banner("Signal refusé ("+(e.code||"erreur")+")."));
+}
+function subPings(onErr){
+  const seen=new Set(); let first=true;
+  db.collection("pings").onSnapshot(snap=>{
+    snap.docs.forEach(d=>{
+      const v=d.data()||{};
+      if(typeof v.x!=="number"||typeof v.y!=="number"||typeof v.at!=="number") return;
+      const key=d.id+":"+v.at;
+      if(seen.has(key)) return;
+      seen.add(key);
+      if(first||myPings.has(v.at)) return;
+      if(Date.now()-v.at>6000) return;
+      showPing(v.x,v.y,v.c|0);
+    });
+    first=false;
+    if(seen.size>200) seen.clear();
+  },onErr);
+}
 function subMoves(onErr,after){
   db.collection("moves").onSnapshot(snap=>{
     const m={}; snap.docs.forEach(d=>{ const v=d.data()||{}; if(typeof v.x==="number") m[d.id]=v; });
@@ -908,6 +975,7 @@ function startPlayer(){
   db.collection("pubimg").onSnapshot(snap=>{ const m={}; snap.docs.forEach(d=>m[d.id]=d.data()?.data||""); S.images=m; render(); },onErr);
   subMoves(onErr);
   subNotes(onErr);
+  subPings(onErr);
   db.doc("pub/state").onSnapshot(d=>{
     const P=d.exists?(d.data()||{}):{};
     if(!d.exists) banner("Le MJ n'a pas encore ouvert la carte.");
@@ -943,6 +1011,7 @@ function startGM(){
   sub("zones","zones"); sub("entities","entities"); sub("tokens","tokens");
   need.add("images"); need.add("pubimg");
   subNotes(onErr);
+  subPings(onErr);
   subMoves(onErr, ()=>{ // le MJ recopie les déplacements des joueurs dans ses jetons
     for(const [id,m] of Object.entries(S.moves)){ const t=S.tokens[id]; if(t&&t.kind==="joueur"&&(t.x!==m.x||t.y!==m.y)&&!(drag?.id===id)){ t.x=m.x; t.y=m.y; save("tokens/"+id,{...t},1500); } }
   });
